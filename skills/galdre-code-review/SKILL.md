@@ -24,7 +24,9 @@ and every agent of the review. Load the `interpreting-instructions` and `clear-c
   `git fetch` of the PR's refs. No other state-changing git command. Test code stays unstaged in the review worktree;
   nothing is staged or committed unless your superior asks.
 - **Publishing the page:** when the user has named a command that publishes a folder (in their instructions or in the
-  request), that command, for the review page, with no question; otherwise a private Artifact.
+  request), that command, for the review page, with no question. Otherwise, for a review of a PR, the shared review
+  collection on Metabase shares when the `share` CLI is installed and signed in (`references/shared-collection.md`);
+  otherwise a private Artifact.
 
 ## Step 0: pin the code under review
 
@@ -212,8 +214,9 @@ Ask your superior nothing about ratings in this step: you ask at step 6's checkp
      `review.json` and, under `page/`, cleaned staging copies of the documents and the evidence. For a smaller review,
      write `review.json` by hand from `assets/review.example.json`, and stage its evidence by hand
      (`references/page-format.md`, "The config").
-   - Set `layout` to `folder` when the user has named a command that publishes a folder, or asks for a folder;
-     otherwise to `file`.
+   - Set `layout` to `folder` when the user has named a command that publishes a folder, when the page goes to the
+     shared review collection (`references/shared-collection.md`), or when the user asks for a folder; otherwise to
+     `file`.
    - Run `python3 <skill>/assets/status.py`, then `python3 <skill>/assets/build.py`, each with
      `scratch/review-<pr>-<short-sha>/review.json`. When the build fails, fix the input; do not weaken the check.
 7. Look at the page once, fix what the look shows, then stop. Headless Chrome (`--headless=new --screenshot=...`)
@@ -237,8 +240,10 @@ Ask your superior nothing about ratings in this step: you ask at step 6's checkp
         files above and from the files that you wrote for the build. The build fails when the finished page holds a
         string of `forbidden`.
      4. Remove what the reading found, and build the page again. Then publish it.
-   - Folder layout: publish the whole output folder with the user's publishing command; without such a command, as a
-     private Artifact with each of its files in `files`. With the link, give the text forms for agents:
+   - Folder layout: publish the whole output folder with the user's publishing command. Without such a command, for a
+     review of a PR, publish it to the shared review collection as `references/shared-collection.md` says, and give
+     both of its links; when that file does not apply, publish the folder as a private Artifact with each of its files
+     in `files`. With the link, give the text forms for agents:
      `<link>review.md` and `<link>review.json`.
    - File layout: publish `review.html` alone as a private Artifact, with no `files`.
 9. When the page is published, first check that the build wrote the test code as a patch beside the page. Then remove

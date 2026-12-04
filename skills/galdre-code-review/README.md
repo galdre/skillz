@@ -19,8 +19,10 @@ in its name keeps it apart from Claude Code's built-in `/code-review` command.
 
 A follow-up round grades each earlier finding at the author's new head.
 
-The review commits nothing and pushes nothing. It publishes the page as a private Artifact, or with a publishing
-command that the user has named.
+The review commits nothing and pushes nothing. It publishes the page with a publishing command that the user has
+named. Without one, a review of a PR goes to the PR's collection on Metabase shares when the `share` CLI is signed in
+(`references/shared-collection.md`), so that every review of a PR is at one address; any other review goes to a
+private Artifact.
 
 ## What it needs
 
