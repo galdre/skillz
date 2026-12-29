@@ -11,7 +11,8 @@ different code (a `loop` and a `reduce`, a map of handlers and a `case`) share n
 them. Step 2 is that reading.
 
 `references/tools.md` has what this file leaves out: what each tool reads, the other markers and options of the
-reports, and the cost on codebases of several sizes.
+reports, and the cost on codebases of several sizes. `references/tree-sitter.md` has the same for the tools in
+`assets/sitter/`, which read every other language.
 
 ## Procedure
 
@@ -22,12 +23,15 @@ reports, and the cost on codebases of several sizes.
    bb --classpath <this skill>/assets -m design.antiunify src/
    clojure -M -i <this skill>/assets/design/antiunify.clj -m design.antiunify src/    # without Babashka
    node <this skill>/assets/ts/antiunify.mjs src/                                     # TypeScript and JavaScript
+   node <this skill>/assets/sitter/antiunify.mjs src/                                 # any other language
    ```
 
-   `references/tools.md` says what the TypeScript tools (in `assets/ts/`) read and what they lack. For other
-   languages, parse to an AST and apply the same least general generalization: walk two trees in parallel, keep what
-   matches, put a hole where they differ, and reuse a hole for a repeated pair of differences. Report every
-   candidate; do not filter by intuition first.
+   `references/tools.md` says what the TypeScript tools (in `assets/ts/`) read and what they lack. The tools in
+   `assets/sitter/` read Rust, Python, Go, Java, C, C++, C#, Ruby, JavaScript and TypeScript through tree-sitter
+   grammars. Run `npm install` in `assets/sitter/` once before the first run. Every tool there has the name and the
+   options of its TypeScript counterpart, without `--root`. `references/tree-sitter.md` says what they read, how to
+   check a reading with `inspect.mjs`, and how to add a language. Report every candidate; do not filter by intuition
+   first.
 
    - The report starts with the exact copies (the same code up to the names of locals), whatever their size. Read
      all of that section: a small exact copy is the cheapest extraction.
@@ -52,7 +56,8 @@ reports, and the cost on codebases of several sizes.
      `--parallelism 1`.
 
    Also run the discriminator search the same way (`-m design.discriminators`; for TypeScript,
-   `assets/ts/discriminators.mjs`). It finds one value tested in many places, such as
+   `assets/ts/discriminators.mjs`; for any other language, `assets/sitter/discriminators.mjs`). It finds one value
+   tested in many places, such as
    `(filter #(= :backordered (:status %)) (:lines order))` in five functions.
 
    - A subject (the thing tested, here `:status`) that is tested in several definitions means that callers reach into
@@ -67,6 +72,10 @@ reports, and the cost on codebases of several sizes.
    - With entity declarations in `design/entities/` (or in the folder given by `--entities DIR`, which goes before
      the paths), the search also lists each test in another namespace that compares the result of a function of the
      entity's owning namespace with constants: the same leak behind a getter.
+   - A subject that ends in `*`, such as `PlanOp::*`, is a type whose variants are matched (the tree-sitter tools
+     report it). Where the compiler checks that each match is complete, the match is not an unchecked dispatch. The
+     candidate is a method on the type for behavior that many definitions in several files each spell out by
+     variant.
 
 2. **Look for one job done in different code.** The question is "A and B do the same thing in much the same way,
    though their code differs: would a new primitive C, with the best of both, let A and B just call C?" Do not read
@@ -78,6 +87,7 @@ reports, and the cost on codebases of several sizes.
    bb --classpath <this skill>/assets -m design.namesakes src/
    clojure -M -i <this skill>/assets/design/antiunify.clj -i <this skill>/assets/design/namesakes.clj -m design.namesakes src/    # without Babashka
    node <this skill>/assets/ts/namesakes.mjs src/    # TypeScript
+   node <this skill>/assets/sitter/namesakes.mjs src/    # any other language
    ```
 
    It lists definitions in different namespaces with the same or similar names (`fetch-json` in three namespaces,
@@ -94,6 +104,7 @@ reports, and the cost on codebases of several sizes.
    bb --classpath <this skill>/assets -m design.footprint src/
    clojure -M -i <this skill>/assets/design/antiunify.clj -i <this skill>/assets/design/footprint.clj -m design.footprint src/    # without Babashka
    node <this skill>/assets/ts/footprint.mjs src/    # TypeScript
+   node <this skill>/assets/sitter/footprint.mjs src/    # any other language
    ```
 
    It ranks pairs of definitions by the rare keywords and project functions that they share, and leaves out step
@@ -140,7 +151,9 @@ reports, and the cost on codebases of several sizes.
    exact copy is a renamed local, not variation. In a group or a pair of the Clojure report, a hole whose sides are
    locals is a rename unless one of its names also stands in the pattern, or in another hole with other partners.
    The TypeScript report never shows a rename as a hole: there, such a hole means that one copy uses one name where
-   another uses two.
+   another uses two. The tree-sitter report is the same, when the reader found the local: check a hole that pairs
+   two names against `inspect.mjs`. In a typed language, a hole in a type's place is a type parameter of the
+   abstraction.
 
 4. **Judge each candidate.** Extract only if all hold:
    - The holes play one nameable role each (a predicate, an update, a key). A hole at the root of the pattern that
@@ -151,13 +164,18 @@ reports, and the cost on codebases of several sizes.
    - The instances would change together if the shared part changed.
    - The extraction removes syntax nodes overall, counting the new definition.
 
+   Before you count, find the instances that the thresholds left out. Write the pattern as an ast-grep pattern, a
+   metavariable for each hole, and run it over the code (`references/tree-sitter.md` says how). It must match every
+   member of the candidate. Each other match is one more instance.
+
    Otherwise record why not. Coincidental similarity is a valid reason. Copies that have DIVERGED (a fix applied to
    one copy only) are not duplicates: merging them changes behavior. Record the divergence and propose it; do not
    extract over it.
 
 5. **Extract and prove it.** Write the abstraction, rewrite every instance, and rerun the tests or contract
    evidence. Report nodes before and after. For TypeScript, `node <this skill>/assets/ts/nodes.mjs --base <rev> src/`
-   lists each changed file's nodes at the revision and now; it has no Clojure counterpart.
+   lists each changed file's nodes at the revision and now, and `assets/sitter/nodes.mjs` does the same for any
+   other language; it has no Clojure counterpart.
 
 6. **Record decisions.** Append each judged candidate to `.agent-records/abstractions.edn` (at the root of the main
    checkout, excluded from git) as `{:pattern ... :decision :extract|:keep :why
