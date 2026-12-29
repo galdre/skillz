@@ -179,7 +179,7 @@ const KEYED = /pair_pattern|field_pattern|keyword_pattern/;
 const DECLARES = /declarator|declaration|definition|_spec$|_item$|binding|parameter|named_expression|enhanced_for|for_?each|catch|resource/;
 const ASSIGNS = /^assignment$|short_var_declaration|range_clause|^for_statement$|for_in_clause|for_in_statement|for_?each|receive_statement|^for$/;
 
-const isIdentifier = (x) => !x.c.length && x.src.spec.identifier.test(x.kind);
+export const isIdentifier = (x) => !x.c.length && x.src.spec.identifier.test(x.kind);
 
 /**
  * True when leaf X refers to a variable or declares one: an identifier that is not the name of a member (`x.name`),
@@ -225,6 +225,38 @@ export function declaredNames(fn) {
         || (f === "left" && ASSIGNS.test(n.kind))) bound(c, out);
       visit(c);
     }
+  };
+  visit(fn);
+  return out;
+}
+
+/** Functions that call the functions given to them: a function passed to one of these is used as if called by name. */
+const APPLYING = new Set(["map", "flatMap", "filter", "forEach", "reduce", "reduceRight", "some", "every", "find", "findIndex",
+  "findLast", "findLastIndex", "sort", "toSorted", "then", "catch", "finally", "from", "replace", "replaceAll", "setTimeout",
+  "setInterval", "queueMicrotask", "call", "apply", "bind",
+  "map_err", "map_or", "map_or_else", "and_then", "or_else", "unwrap_or_else", "ok_or_else", "get_or_insert_with", "or_insert_with",
+  "is_some_and", "is_none_or", "filter_map", "flat_map", "for_each", "fold", "try_fold", "any", "all", "position", "find_map",
+  "take_while", "skip_while", "map_while", "partition", "sort_by", "sort_by_key", "max_by_key", "min_by_key", "retain", "then_some",
+  "successors", "from_fn", "spawn"]);
+
+/** True when node X is an argument of a call to a function of APPLYING. */
+export function applied(x) {
+  const call = x.p?.field === "arguments" ? x.p.p : null;
+  let f = call && child(call, "function");
+  if (f?.kind === "generic_function") f = child(f, "function");
+  const last = f && (f.c.length ? f.c[f.c.length - 1] : f);
+  return Boolean(last) && APPLYING.has(last.t);
+}
+
+/** The local names around node N: those its outermost function declares, with the variables of `{ price }` patterns. */
+export function localsAround(n) {
+  let fn = null;
+  for (let p = n; p; p = p.p) if (p.fn) fn = p;
+  if (!fn) return new Set();
+  const out = declaredNames(fn);
+  const visit = (x) => {
+    if (x.kind === "shorthand_property_identifier_pattern" || (x.kind === "shorthand_field_identifier" && x.p.kind === "field_pattern")) out.add(x.t);
+    x.c.forEach(visit);
   };
   visit(fn);
   return out;

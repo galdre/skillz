@@ -4,21 +4,22 @@
 //
 //   node footprint.mjs [--top N] [--tests] PATH...
 //
-// The footprint of a body is a set of keys: the member names it reads, writes or calls (`x.price`, `x["price"]`,
-// `{ price: ... }`, `x.total()`), as .price; the short strings it uses as values ("backordered"); and the names it
-// refers to that the code read defines (a function, a type, a constant), as the bare name. Names are not resolved
-// through imports: two definitions of one name in different files are one key, and a rare name counts for more than
-// a common one. Locals, and names that the code read does not define (the language's own, a library's), are left
-// out, and so is the body's own name. A key is weighted by its rarity, log(N / df) over the bodies. Two bodies score
-// the weighted Jaccard of their footprints; the search through an index of each body's rarest keys finds every pair
-// that scores at least 0.3 and shares at least 3 keys.
+// The footprint of a body is a set of keys: the member names it reads, writes or calls (`x.price`, `x["price"]`, `{
+// price: ... }`, `x.total()`), as .price; the short strings it uses as values ("backordered"); and the names it
+// refers to that the code read defines (a function, a type, a constant). In Rust, JavaScript and TypeScript a name
+// is followed through modules and imports, and its key is file#name; in every other language, and where names.mjs
+// cannot tell which of several definitions is meant, its key is the bare name. Locals, and names that the code read
+// does not define (the language's own, a library's), are left out, and so is the body's own name. A key is weighted
+// by its rarity, log(N / df) over the bodies. Two bodies score the weighted Jaccard of their footprints; the search
+// through an index of each body's rarest keys finds every pair that scores at least 0.3 and shares at least 3 keys.
 //
 // Pairs that antiunify.mjs reports (the same syntax) are left out. Pairs are ranked by the weight they share, and
-// joined into families: functions connected through the top pairs are one entry. A pair where one refers to the other
-// is marked: a caller and its callee share keys without doing one job.
+// joined into families: functions connected through the top pairs are one entry. A pair where one refers to the
+// other is marked: a caller and its callee share keys without doing one job.
 import { existsSync } from "node:fs";
 
 import { reported } from "./antiunify.mjs";
+import { projectNames } from "./names.mjs";
 import { bodies, child, isMain, parseAll, parseArgs, reportUnread, shapes, sourceFiles } from "./read.mjs";
 
 const MEMBER_KIND = /^(property_identifier|field_identifier|shorthand_property_identifier(_pattern)?|shorthand_field_identifier)$/;
@@ -39,29 +40,37 @@ export function definedNames(srcs) {
   return out;
 }
 
-/** The footprint of body B: a Set of keys. DEFINED holds the names the code read defines. */
-export function footprint(b, defined) {
-  const out = new Set(), spec = b.src.spec;
+/** The footprint of body B: a Set of keys. DEFINED holds the names the code read defines, NAMES is their projectNames. */
+export function footprint(b, defined, names) {
+  const out = new Set(), spec = b.src.spec, resolves = names.resolves(b.src);
+  // the arguments of a Rust macro are tokens: a member is a name after a dot
+  const member = (x) => MEMBER_KIND.test(x.kind) || (x.id && (x.field === "field" || x.field === "property" || x.field === "attribute"))
+    || (resolves && x.kind === "identifier" && /[^.]\.$/.test(x.src.text.slice(x.s - 2, x.s)));
   const visit = (x) => {
     if (!x.c.length) {
-      const f = x.field;
-      if (MEMBER_KIND.test(x.kind) || (x.id && (f === "field" || f === "property" || f === "attribute"))) out.add(`.${x.t}`);
+      if (member(x)) out.add(`.${x.t}`);
       else if (spec.string.test(x.kind)) {
         const s = x.t.replace(/^[bru]*["'`]|["'`]$/g, "");
         if (/^[A-Za-z][\w-]{1,30}$/.test(s)) out.add(JSON.stringify(s));
-      } else if (!x.local && x.t !== "$self" && /identifier$|^constant$/.test(x.kind) && defined.has(x.t)) out.add(x.t);
+      } else if (!resolves && !x.local && x.t !== "$self" && /identifier$|^constant$/.test(x.kind) && defined.has(x.t)) out.add(x.t);
     }
     x.c.forEach(visit);
   };
   visit(b.tree);
+  if (resolves) names.refs(child(b.fn, "body"), ({ key, name, member: m }) => {
+    // `self.total()` is in already, as .total
+    if (m && out.has(`.${name}`)) return;
+    if (key !== null || (!m && defined.has(name))) out.add(key ?? name);
+  });
   return out;
 }
 
-/** The outermost bodies of the parsed files SRCS, each with keys (its footprint) and own (the bare name it defines). */
+/** The outermost bodies of the parsed files SRCS, each with keys (its footprint) and own (the key it defines). */
 export function footprints(srcs, { tests = false } = {}) {
-  const defined = definedNames(srcs);
+  const defined = definedNames(srcs), names = projectNames(srcs);
   return bodies(srcs, { tests }).filter((b) => !b.nested).map((b) => {
-    const keys = footprint(b, defined), own = b.self && defined.has(b.self) ? b.self : null;
+    const keys = footprint(b, defined, names);
+    const own = names.resolves(b.src) ? names.definition(b.fn).key : b.self && defined.has(b.self) ? b.self : null;
     keys.delete(own);
     return { ...b, keys, own };
   });

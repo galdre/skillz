@@ -10,17 +10,19 @@
 // Rust `impl Trait for Type`, a method marked as an override, a Python `__dunder__` method. A name is split into
 // words at case changes, _, - and digits, lower-cased, with a plural s dropped from a word of more than three
 // letters. A word is weighted by its rarity, log(N / df) over the distinct names. Names with the same words are one
-// set; a longer name joins the set of a shorter name whose words it holds and that carries at least 70% of its weight
-// and a weight of 2. A set needs two files and a word of three letters or more, and is ranked by the weight of its
-// words times the log of its files.
+// set; a longer name joins the set of a shorter name whose words it holds and that carries at least 70% of its
+// weight and a weight of 2. A set needs two files and a word of three letters or more, and is ranked by the weight
+// of its words times the log of its files.
 //
 // A set none of whose functions is called by name in the code read, and whose bodies are unrelated (similarity of
 // their small shapes below 0.6), is listed after the others, marked registered (passed as a value) or never referred
-// to. Names are not resolved through imports: a function counts as called when its bare name is called anywhere in
-// the code read. Then pairs of functions whose doc comments share rare words are listed, when their names are not in
-// one set.
+// to. In Rust, JavaScript and TypeScript a call is followed through modules and imports to the function that it
+// means (names.mjs). A method called on a value counts for every method of that name, and in every other language a
+// call counts for every function of its name. Then pairs of functions whose doc comments share rare words are
+// listed, when their names are not in one set.
 import { existsSync } from "node:fs";
 
+import { projectNames } from "./names.mjs";
 import { bodies, child, isMain, parseAll, parseArgs, reportUnread, shapes, sourceFiles, text } from "./read.mjs";
 
 /** The words of name NM. */
@@ -68,47 +70,11 @@ function implementsInterface(fn, name) {
   return /(^|\W)(@Override|override)(\W|$)/.test(fn.src.text.slice(s, body ? body.s : fn.e));
 }
 
-/** The named functions of the parsed files SRCS outside other functions: {file, line, name, full, doc, body}. */
-export function definitions(srcs, { tests = false } = {}) {
+/** The named functions of the parsed files SRCS outside other functions: {file, line, name, full, doc, body, src, key, member}. */
+export function definitions(srcs, names, { tests = false } = {}) {
   return bodies(srcs, { tests }).filter((b) => !b.nested && b.self && !b.name.includes("("))
     .filter((b) => !implementsInterface(b.fn, b.self))
-    .map((b) => ({ file: b.file, line: b.line, name: b.self, full: b.name, doc: docOf(b.fn), body: b }));
-}
-
-/**
- * {called, referred}: sets of bare names over the parsed files SRCS. Called: in call position somewhere. Referred
- * to: used as a value in any other place, which is how a handler is registered. A name imported under another name
- * (`import { fetchJson as get }`, `use http::fetch_json as get`) is used wherever its file uses the other name.
- */
-export function uses(srcs) {
-  const called = new Set(), referred = new Set();
-  let aliases = new Map();
-  const note = (x) => {
-    const alias = child(x, "alias"), name = child(x, "name") ?? child(x, "path");
-    if (alias && name) aliases.set(text(alias).replace(/^\W+/, ""), text(name).split(/[^\w$]+/).filter(Boolean).pop());
-    x.c.forEach(note);
-  };
-  const add = (set, name) => set.add(name).add(aliases.get(name) ?? name);
-  const visit = (x) => {
-    if (!x.c.length && x.id) {
-      const f = x.field, p = x.p;
-      const callee = f === "function" || f === "constructor" || f === "macro"
-        || ((f === "name" || f === "method") && p && /invocation|^call$|method_call/.test(p.kind))
-        || ((f === "field" || f === "property" || f === "attribute" || f === "name") && p?.field === "function");
-      const defines = f === "name" || f === "declarator" || f === "pattern";
-      if (callee) add(called, x.t);
-      else if (!defines) add(referred, x.t);
-    } else if (!x.c.length && /^(field_identifier|property_identifier)$/.test(x.kind)) {
-      (x.p?.field === "function" ? called : referred).add(x.t);
-    }
-    x.c.forEach(visit);
-  };
-  for (const s of srcs) {
-    aliases = new Map();
-    note(s.root);
-    visit(s.root);
-  }
-  return { called, referred };
+    .map((b) => ({ file: b.file, line: b.line, name: b.self, full: b.name, doc: docOf(b.fn), body: b, src: b.src, ...names.definition(b.fn) }));
 }
 
 /** {word: weight} over the distinct names of DEFS. */
@@ -215,15 +181,18 @@ if (isMain(import.meta.url)) {
   const { files, unread } = sourceFiles(paths.filter((p) => existsSync(p)), { tests });
   reportUnread(unread);
   const srcs = await parseAll(files);
-  const defs = definitions(srcs, { tests }), all = namesakes(defs), { called, referred } = uses(srcs);
+  const names = projectNames(srcs), defs = definitions(srcs, names, { tests }), all = namesakes(defs);
+  const { called, referred } = names.uses(srcs.map((s) => s.root));
   const sets = [], uncalled = [];
-  for (const s of all) (s.members.some((m) => called.has(m.name)) || similarity(s.members) >= 0.6 ? sets : uncalled).push(s);
-  const printSet = ({ names, members }) => {
-    console.log(`== ${[...names].map(([nm, c]) => (c > 1 ? `${nm} x${c}` : nm)).join(", ")}   (${members.length} definitions in ${new Set(members.map((m) => m.file)).size} files)`);
+  for (const s of all) (s.members.some((m) => names.has(called, m)) || similarity(s.members) >= 0.6 ? sets : uncalled).push(s);
+  const printSet = ({ names: nms, members }) => {
+    console.log(`== ${[...nms].map(([nm, c]) => (c > 1 ? `${nm} x${c}` : nm)).join(", ")}   (${members.length} definitions in ${new Set(members.map((m) => m.file)).size} files)`);
     for (const d of members) {
       // a wrapper and what it wraps share a name without doing one job twice
-      const calls = [...names.keys()].filter((nm) => nm !== d.name && text(d.body.tree).match(new RegExp(`\\b${nm.replace(/[$]/g, "\\$&")}\\s*\\(`)));
-      console.log(`   ${where(d)}${calls.length ? `  [calls ${calls.join(", ")}]` : ""}`);
+      const used = names.uses([child(d.body.fn, "body")]).called;
+      const calls = new Set(members.filter((m) => m !== d && (used.keys.has(m.key) || (m.name !== d.name && names.has(used, m))))
+        .map((m) => (m.name === d.name ? where(m) : m.name)));
+      console.log(`   ${where(d)}${calls.size ? `  [calls ${[...calls].join(", ")}]` : ""}`);
     }
     console.log();
   };
@@ -234,7 +203,7 @@ if (isMain(import.meta.url)) {
   console.log("NEVER CALLED BY NAME in the code read, with unrelated bodies: handlers and entry points that a convention");
   console.log("names alike, or code called only from outside these paths. Read a set here when its members could share a job:\n");
   for (const s of uncalled.slice(0, top)) {
-    console.log(s.members.some((m) => referred.has(m.name)) ? "[registered: referred to as a value, not called]"
+    console.log(s.members.some((m) => names.has(referred, m)) ? "[registered: referred to as a value, not called]"
       : "[never referred to in the code read: dead code, or called from outside it]");
     printSet(s);
   }

@@ -36,6 +36,7 @@ Rust's entry is the only one that does: it names the test attributes and the `::
 
 `node <this skill>/assets/sitter/inspect.mjs FILE` prints each function body that the reader found: its place, its name, its size, the names read as its locals, and the names in call position.
 With `--tree`, each body's tree follows, with every node's field and kind.
+With `--names`, the definitions follow that the body's names were followed to, as `file#name`.
 
 Run it on a few files before you trust a report in a language that you have not checked, and whenever a report looks wrong.
 A missing body, a local that is missing or is not one, and a callee that is not marked each point to one rule of `langs.mjs`.
@@ -44,7 +45,7 @@ A name wrongly read as a local costs more: two copies that call different functi
 
 To add a language:
 
-1. Add its grammar's npm package to `assets/sitter/package.json`, and check that the package ships a `.wasm` file (the packages of the tree-sitter organization do; Kotlin, Swift, Clojure, Zig and Lua on npm do not, and need `tree-sitter build --wasm`).
+1. Add its grammar's npm package to `assets/sitter/package.json`, and check that the package ships a `.wasm` file (the packages of the tree-sitter organization do; a package without one needs `tree-sitter build --wasm`).
 2. Add an entry to `LANGUAGES` in `langs.mjs`: the extensions and the path of the `.wasm` file.
 3. Add the language's function to `TOTAL` in `test/languages.test.mjs` and run `node --test` in `assets/sitter/`.
    The three tests for the language say which rule its grammar breaks, if any.
@@ -52,9 +53,10 @@ To add a language:
 
 ## What differs from the other tools
 
-- Names are not resolved through imports.
-  footprint keys a project name by the bare name, and namesakes counts a function as called when its bare name is called anywhere in the code read.
-  An import under another name (`import { a as b }`, `use x::a as b`) is followed inside its file.
+- In Rust, JavaScript and TypeScript, footprint, namesakes and discriminators follow a name to its definition ("Names", below).
+  In every other language footprint keys a project name by the bare name, and namesakes counts a function as called when its bare name is called anywhere in the code read.
+  There, an import under another name (`import a as b`) is followed inside its file.
+- namesakes marks a function that calls its namesake in another file: `[calls src/a.rs:1 fetch_row]`.
 - namesakes reads methods as well as functions, and leaves out a method that implements an interface: a method of a Rust `impl Trait for Type`, a method marked `override` or `@Override`, a Python `__dunder__` method.
   A convention without an interface, such as one method name in a dozen types, is then a set: read it as a candidate for a trait or an interface, not for one function.
 - discriminators reads a bare name that is tested against the variants of a type as the type: `match op { PlanOp::Join { .. } => ... }` tests `PlanOp::*`.
@@ -68,13 +70,43 @@ To add a language:
 - Bodies in different languages are never alike, except that JavaScript, TypeScript and TSX share one set of node kinds.
 - A file that the grammar cannot read in full is read around the error and counted on stderr.
   C and C++ that lean on macros are the usual case.
-- There are no entity declarations, and no `--parallelism`, `--def-macros` or `--not-defs`.
+- There are no entity declarations.
+  For a type or a function that it can follow, discriminators says instead which file defines it and how many definitions test it outside that file.
+  A function whose result many other files compare with constants is the leak behind a getter that the Clojure search finds with a declaration.
+- There is no `--parallelism`, as in `assets/ts/`.
+- There is no `--def-macros` and no `--not-defs`: a grammar says what a function is.
+  A function written inside a macro's arguments (Rust's `proptest! { fn ... }`) or inside `macro_rules!` is tokens, and is not read.
+- Clojure is not read: use the tools in `assets/design/`.
+  A Clojure grammar has only lists, vectors and symbols, no functions, parameters or bodies, so the reader would find nothing without rules for each defining and binding form, which `assets/design/` has.
+
+## Names
+
+`assets/sitter/names.mjs` follows a name to the definition that it means, and `names-rust.mjs` and `names-js.mjs` hold the rules.
+
+- **Rust:** modules (`mod`, `#[path]`, inline), `use` (renamed, grouped, glob, re-exported, inside a function), `crate`, `self`, `super` and `Self`, type aliases, and the crates of the code read, by the names in their `Cargo.toml`.
+  A path inside a macro's arguments is followed too.
+- **JavaScript and TypeScript:** the top-level names of each file, relative imports and `require`, and what a file exports again from another.
+- A name that comes from outside the code read (std, Node's modules, a global) is left out, even when the project defines the same name elsewhere.
+- The type of a value is not known.
+  So a method called on a value (`x.total()`) counts as a call of every method of that name, and footprint keys it as `.total`.
+- An import that is not a relative path (a package, an alias of the build, `/lib/a.mjs`) means the only definition of that name in the code read, when there is only one.
+  With several, the name stays bare.
+- Two functions that each call their own copy of one helper no longer share the helper's name in footprint.
+  namesakes and antiunify still list the copies.
+
+Read the whole workspace in one run: a crate or a file that is not among the paths counts as outside.
 
 ## What was checked
 
 - `assets/sitter/test/tools.test.mjs` is the test file of `assets/ts/`, run against these tools on the same TypeScript folders.
   Only the name of a node kind differs.
 - On a TypeScript application of 235 files, `assets/ts/antiunify.mjs` and `assets/sitter/antiunify.mjs` each reported 2,118 pairs of places, 2,108 of them the same.
+- On a JavaScript application of 559 files, the definitions that `names.mjs` follows were compared with those of the TypeScript compiler's checker: 18,206 of the compiler's 18,218 were found.
+  Of footprint's first 100 pairs there, 88 are among the first 100 of `assets/ts/footprint.mjs`; with bare names, 71 were.
+- On the same application `assets/ts/antiunify.mjs` and `assets/sitter/antiunify.mjs` agree on fewer pairs than on the TypeScript application: 465, with 202 only in the first and 146 only in the second.
+  Both read the same bodies.
+  The two parsers give one piece of code different numbers of nodes, so a small body or a pair near a threshold passes in one tool and fails in the other.
+- `test/names.test.mjs` tests how names are followed.
 - `test/languages.test.mjs` reads one function in each of the eleven languages, and `test/rules.test.mjs` tests the places that bind a local in Rust, Python, Go, TypeScript, Java and C.
 
 ## Cost

@@ -166,14 +166,18 @@ export function candidates(units, opts = {}) {
     index.get(r).push(i);
   }));
   const larger = (i, j) => arrays[j].length > arrays[i].length || (arrays[j].length === arrays[i].length && j > i);
-  const common = (x, y) => {
-    let i = 0, j = 0, n = 0;
-    while (i < x.length && j < y.length) {
-      if (x[i] === y[j]) (i++, j++, n++);
-      else if (x[i] < y[j]) i++;
-      else j++;
+  /** True when the sorted lists X and Y share at least NEED numbers; stops once too few are left. */
+  const share = (x, y, need) => {
+    let i = 0, j = 0, spareX = x.length - need, spareY = y.length - need;
+    while (spareX >= 0 && spareY >= 0) {
+      if (i === x.length || j === y.length) return true;
+      const d = x[i] - y[j];
+      if (d <= 0) i++;
+      if (d >= 0) j++;
+      if (d < 0) spareX--;
+      else if (d > 0) spareY--;
     }
-    return n;
+    return false;
   };
   const out = [];
   for (let i = 0; i < sized.length; i++) {
@@ -184,7 +188,7 @@ export function candidates(units, opts = {}) {
         if (seen.has(j) || !larger(i, j)) continue;
         seen.add(j);
         const a = sized[i], b = sized[j];
-        if (!inWindow(o, a.tree.size, b.tree.size) || o.skip(a, b) || common(xa, arrays[j]) < o.minOverlap * na) continue;
+        if (!inWindow(o, a.tree.size, b.tree.size) || o.skip(a, b) || !share(xa, arrays[j], Math.ceil(o.minOverlap * na))) continue;
         const c = passing(a, b, o);
         if (c) out.push(c);
       }

@@ -69,9 +69,11 @@ reports, and the cost on codebases of several sizes. `references/tree-sitter.md`
    - A family marked "across namespaces" is one namespace reading another's representation: the strongest signal in
      the report. A definition that is in such a family through one common value (a local named `status` compared to
      `:open`) is usually a coincidence of names.
-   - With entity declarations in `design/entities/` (or in the folder given by `--entities DIR`, which goes before
-     the paths), the search also lists each test in another namespace that compares the result of a function of the
-     entity's owning namespace with constants: the same leak behind a getter.
+   - With entity declarations in `design/entities/` (or in the folder given by `--entities DIR`, which goes before the
+     paths), the search also lists each test in another namespace that compares the result of a function of the
+     entity's owning namespace with constants: the same leak behind a getter. The tree-sitter search needs no
+     declaration for this: it says of a function or a type which file defines it, and how many definitions test it
+     outside that file.
    - A subject that ends in `*`, such as `PlanOp::*`, is a type whose variants are matched (the tree-sitter tools
      report it). Where the compiler checks that each match is complete, the match is not an unchecked dispatch. The
      candidate is a method on the type for behavior that many definitions in several files each spell out by

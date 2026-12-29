@@ -16,12 +16,15 @@
 // and a conversion (`&x`, `x.as_str()`, `x.clone()`) are read through. A bare name tested against the variants of a
 // type is read as the type (`match op { PlanOp::Join => ... }` tests `PlanOp::*`, whatever the name): the name says
 // nothing, the type says what is tested. Any other bare name is itself. A test of `self` or `this` is left out: it
-// is the type's own dispatch.
+// is the type's own dispatch. In Rust, JavaScript and TypeScript a type and a called function are followed to their
+// definitions (names.mjs): two enums of one name are two subjects, each with its file, and a subject that is tested
+// outside the file that defines it says so.
 //
 // Subjects are ranked by how many definitions test them; a definition is the outermost named function around the
 // test, or the file's top-level code. A subject tested across unrelated parts of the code is split into families:
 // values tested together in one definition belong to one family. A family whose definitions span several files is
 // marked "across files", unless they are in one folder or a parent and child folder.
+import { projectNames } from "./names.mjs";
 import { bodies, child, isMain, parseAll, parseArgs, reportUnread, sourceFiles, text } from "./read.mjs";
 
 const EQUALITY = new Set(["==", "!=", "===", "!=="]);
@@ -135,16 +138,29 @@ function topLevelComma(s) {
   return -1;
 }
 
-/** Every discrimination in the parsed file SRC: [{node, subject, value, local}]. */
-function testsIn(src) {
+/** The key of the definition named NAME among those that the code at node X refers to, or null. */
+function definitionOf(names, x, name) {
+  if (!names.resolves(x.src)) return null;
+  let out = null;
+  names.refs(x, (r) => { if (r.key !== null && r.name === name) out ??= r.key; });
+  return out;
+}
+
+/**
+ * Every discrimination in the parsed file SRC: [{node, subject, value, local, of}], of the key of the definition of
+ * the type or the function that is the subject, or null. NAMES are the projectNames of the code read.
+ */
+function testsIn(src, names) {
   const out = [];
-  const push = (node, [subject, local], value) => {
+  // AT holds the constant, TESTED the subject, where they are nodes of their own
+  const push = (node, [subject, local], value, at, tested) => {
     if (local && /^(self|this)$/.test(subject)) return;
     const variant = local && /^(.*[A-Za-z_>])(::|\.)(\w+)$/.exec(value);
-    if (variant) out.push({ node, subject: `${variant[1]}${variant[2]}*`, value: variant[3], local: false });
-    else out.push({ node, subject, value, local });
+    if (variant) out.push({ node, subject: `${variant[1]}${variant[2]}*`, value: variant[3], local: false,
+      of: definitionOf(names, at, variant[1].split(/::|\./).pop()) });
+    else out.push({ node, subject, value, local, of: tested && /^\w+\(\)$/.test(subject) ? definitionOf(names, tested, subject.slice(0, -2)) : null });
   };
-  const add = (node, subj, value) => push(node, subjectKey(subj), value);
+  const add = (node, subj, value, at) => push(node, subjectKey(subj), value, at, subj);
   const arms = (n, subject, top) => {
     for (const c of n.c) {
       if (c === subject || (SWITCH.test(c.kind) && c !== top)) continue;
@@ -152,7 +168,7 @@ function testsIn(src) {
         // the label of an arm is its pattern; without one, its value (`case "a":`), then whatever comes first
         const fields = ["pattern", "value", "label"].map((f) => c.c.filter((l) => l.field === f)).find((ls) => ls.length);
         const labels = fields ?? c.c.filter((l) => ALTERNATIVES.test(l.kind));
-        for (const l of labels.length ? labels : c.c.slice(0, 1)) for (const v of labelConstants(l)) add(c, subject, v);
+        for (const l of labels.length ? labels : c.c.slice(0, 1)) for (const v of labelConstants(l)) add(c, subject, v, l);
       }
       arms(c, subject, top);
     }
@@ -162,30 +178,30 @@ function testsIn(src) {
     if (n.c.length === 2 && EQUALITY.has(op)) {
       const [l, r] = n.c, cl = constant(l), cr = constant(r);
       if (!isTypeTest(l) && !isTypeTest(r)) {
-        if (cr !== null && cl === null) add(n, l, cr);
-        else if (cl !== null && cr === null) add(n, r, cl);
+        if (cr !== null && cl === null) add(n, l, cr, r);
+        else if (cl !== null && cr === null) add(n, r, cl, l);
       }
     } else if (n.c.length === 2 && (op === "in" || op === "not in") && LIST.test(strip(n.c[1]).kind)) {
       for (const el of strip(n.c[1]).c) {
         const c = constant(el);
-        if (c !== null) add(n, n.c[0], c);
+        if (c !== null) add(n, n.c[0], c, el);
       }
     } else if (SWITCH.test(n.kind)) {
       const subject = child(n, "value") ?? child(n, "condition") ?? child(n, "subject") ?? child(n, "operand");
       if (subject && !isTypeTest(subject)) arms(n, subject, n);
     } else if (child(n, "pattern") && child(n, "value") && /condition|if_let|let_chain/.test(n.kind)) {
-      for (const v of labelConstants(child(n, "pattern"))) add(n, child(n, "value"), v);
+      for (const v of labelConstants(child(n, "pattern"))) add(n, child(n, "value"), v, child(n, "pattern"));
     } else if (n.kind === "macro_invocation" && /^matches$/.test(child(n, "macro")?.t ?? "")) {
       // Rust: matches!(subject, pattern); a macro's arguments are tokens, so they are read as text
       const inner = text(n.c[n.c.length - 1]).slice(1, -1), comma = topLevelComma(inner);
-      if (comma > 0) for (const v of textConstants(inner.slice(comma + 1))) push(n, textSubject(inner.slice(0, comma)), v);
+      if (comma > 0) for (const v of textConstants(inner.slice(comma + 1))) push(n, textSubject(inner.slice(0, comma)), v, n.c[n.c.length - 1], null);
     } else if (/^(call|call_expression|method_invocation|invocation_expression)$/.test(n.kind)) {
       const f = child(n, "function") ?? child(n, "name") ?? child(n, "method"), args = child(n, "arguments");
       const name = f && (f.c.length ? memberName(f) : f.t), receiver = child(n, "object") ?? child(n, "receiver") ?? (f?.c.length ? f.c[0] : null);
       if (name && CONTAINS.has(name) && receiver && args?.c.length === 1 && LIST.test(strip(receiver).kind)) {
         for (const el of strip(receiver).c) {
           const c = constant(el);
-          if (c !== null) add(n, args.c[0], c);
+          if (c !== null) add(n, args.c[0], c, el);
         }
       }
     }
@@ -195,15 +211,15 @@ function testsIn(src) {
   return out;
 }
 
-/** Every discrimination in the parsed files SRCS, one per site: {file, def, subject, value, local}. */
+/** Every discrimination in the parsed files SRCS, one per site: {file, def, subject, value, local, of} (see testsIn). */
 export function discriminations(srcs, { tests = false } = {}) {
-  const sites = [];
+  const sites = [], names = projectNames(srcs);
   for (const src of srcs) {
     const outer = bodies([src], { tests: true }).filter((b) => !b.nested);
-    for (const t of testsIn(src)) {
+    for (const t of testsIn(src, names)) {
       const b = outer.find((x) => x.fn.s <= t.node.s && t.node.e <= x.fn.e);
       if (b?.test && !tests) continue;
-      sites.push({ file: src.file, def: b ? b.name : "(top level)", subject: t.subject, value: t.value, local: t.local });
+      sites.push({ file: src.file, def: b ? b.name : "(top level)", subject: t.subject, value: t.value, local: t.local, of: t.of });
     }
   }
   return sites;
@@ -269,17 +285,24 @@ if (isMain(import.meta.url)) {
   const tests = flags.has("--tests"), { files, unread } = sourceFiles(paths, { tests });
   reportUnread(unread);
   const sites = discriminations(await parseAll(files), { tests });
-  const bySubject = new Map();
+  const bySubject = new Map(), meanings = new Map();
   for (const s of sites) {
-    if (!bySubject.has(s.subject)) bySubject.set(s.subject, []);
-    bySubject.get(s.subject).push(s);
+    const k = `${s.subject}\u0000${s.of ?? ""}`;
+    if (!bySubject.has(k)) bySubject.set(k, []);
+    bySubject.get(k).push(s);
+    if (!meanings.has(s.subject)) meanings.set(s.subject, new Set());
+    meanings.get(s.subject).add(s.of);
   }
-  const rows = [...bySubject].map(([subject, ss]) => ({ subject, ss, definitions: sorted(new Set(ss.map(qualified))),
+  const rows = [...bySubject.values()].map((ss) => ({ subject: ss[0].subject, of: ss[0].of, ss, definitions: sorted(new Set(ss.map(qualified))),
     values: sorted(new Set(ss.map((s) => s.value))) }))
     .sort((x, y) => y.definitions.length - x.definitions.length || y.ss.length - x.ss.length);
-  for (const { subject, ss, definitions, values: vs } of rows) {
+  for (const { subject, of, ss, definitions, values: vs } of rows) {
     if (definitions.length < 2 && ss.length < 3) continue;
     console.log(`${subject.padEnd(24)} tested in ${definitions.length} definition(s), ${ss.length} site(s), values ${vs.join(" ")}`);
+    const home = of?.split("#")[0], outside = new Set(ss.filter((s) => s.file !== home).map(qualified)).size;
+    if (home && (outside || meanings.get(subject).size > 1)) {
+      console.log(`  [defined in ${home}, tested outside it in ${outside} definition(s)]`);
+    }
     const fams = families(ss);
     if (fams.length === 1) {
       if (acrossFiles(fams[0]) && !numbers(fams[0].values)) console.log(`  [across files: ${sorted(fams[0].files).join(", ")}]`);
