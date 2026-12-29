@@ -42,7 +42,8 @@ tests there, and learns how a warm REPL misleads.
 
 **`abstraction-discovery`** finds duplication that is worth removing: code that is one algorithm with different
 details, and code that does one job in different ways. It finds the first kind mechanically and the second by
-directed reading. Its tools read Clojure and TypeScript.
+directed reading. Its tools read Clojure and TypeScript, and through tree-sitter also Rust, Python, Go, Java, C, C++,
+C#, and Ruby.
 
 **`precis`** condenses a text that already exists, such as a subagent's report, into a faithful summary that keeps
 the source's logic, order and emphasis.
